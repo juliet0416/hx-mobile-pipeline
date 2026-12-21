@@ -132,3 +132,74 @@ test('records a verified OSS backup without an unusable signed download link', a
     fileName: 'app.apk', key: 'private/app.apk', sha256, sizeBytes: 5, downloadError: 'ApkDownloadForbidden',
   });
 });
+
+test('supports public-read object ACL with permanent custom-domain download URL', async () => {
+  const settings = readOssSettings({
+    RELEASE_OSS_ENABLED: 'true',
+    RELEASE_OSS_BUCKET: 'huixi-dowload',
+    RELEASE_OSS_REGION: 'cn-beijing',
+    RELEASE_OSS_PREFIX: 'mobile/',
+    RELEASE_OSS_ENDPOINT: 'https://cdnhx.ottermind.cn/',
+    RELEASE_OSS_OBJECT_ACL: 'public-read',
+    OSS_ACCESS_KEY_ID: 'fixture',
+    OSS_ACCESS_KEY_SECRET: 'fixture',
+  });
+  assert.equal(settings.objectAcl, 'public-read');
+  assert.equal(settings.endpoint, 'https://cdnhx.ottermind.cn');
+  assert.throws(() => readOssSettings({
+    RELEASE_OSS_ENABLED: 'true',
+    RELEASE_OSS_BUCKET: 'huixi-dowload',
+    RELEASE_OSS_REGION: 'cn-beijing',
+    RELEASE_OSS_PREFIX: 'mobile',
+    RELEASE_OSS_OBJECT_ACL: 'public-read-write',
+    OSS_ACCESS_KEY_ID: 'fixture',
+    OSS_ACCESS_KEY_SECRET: 'fixture',
+  }), /ACL/);
+
+  const dir = mkdtempSync(path.join(tmpdir(), 'mobile-oss-public-'));
+  try {
+    const artifactName = 'huixin_Android_global_1.2.0-20_prod.apk';
+    const sha256 = 'c'.repeat(64);
+    writeFileSync(path.join(dir, artifactName), 'hello');
+    let aclFixed = false;
+    let probeCount = 0;
+    const client = {
+      async put(key, _file, options) {
+        assert.equal(key, `mobile/appupdate/${artifactName}`);
+        assert.equal(options.headers['x-oss-object-acl'], 'public-read');
+        assert.equal(options.headers['Cache-Control'], 'public, max-age=31536000, immutable');
+        assert.equal(options.headers['Content-Type'], 'application/vnd.android.package-archive');
+      },
+      async head() { return { meta: { sha256 }, res: { headers: { 'content-length': '5' } } }; },
+      async putACL(key, acl) {
+        assert.equal(key, `mobile/appupdate/${artifactName}`);
+        assert.equal(acl, 'public-read');
+        aclFixed = true;
+      },
+    };
+    const manifest = await backupToOss({
+      settings,
+      platform: 'android',
+      entries: [{ artifactName, sha256 }],
+      dir,
+      client,
+      fetchImpl: async (url) => {
+        assert.equal(url, `https://cdnhx.ottermind.cn/mobile/appupdate/${artifactName}`);
+        probeCount += 1;
+        if (probeCount === 1) return new Response('forbidden', { status: 403 });
+        return new Response('h', { status: 206, headers: { 'content-range': 'bytes 0-0/5' } });
+      },
+    });
+    assert.equal(aclFixed, true);
+    assert.deepEqual(manifest.files[0], {
+      fileName: artifactName,
+      key: `mobile/appupdate/${artifactName}`,
+      sha256,
+      sizeBytes: 5,
+      acl: 'public-read',
+      url: `https://cdnhx.ottermind.cn/mobile/appupdate/${artifactName}`,
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

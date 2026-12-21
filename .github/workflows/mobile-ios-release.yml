@@ -284,6 +284,7 @@ jobs:
           RELEASE_OSS_REGION: ${{ secrets.RELEASE_OSS_REGION }}
           RELEASE_OSS_PREFIX: ${{ secrets.RELEASE_OSS_PREFIX }}
           RELEASE_OSS_ENDPOINT: ${{ secrets.RELEASE_OSS_ENDPOINT }}
+          RELEASE_OSS_OBJECT_ACL: ${{ secrets.RELEASE_OSS_OBJECT_ACL }}
           OSS_ACCESS_KEY_ID: ${{ secrets.OSS_ACCESS_KEY_ID }}
           OSS_ACCESS_KEY_SECRET: ${{ secrets.OSS_ACCESS_KEY_SECRET }}
         run: node scripts/publish-release.mjs

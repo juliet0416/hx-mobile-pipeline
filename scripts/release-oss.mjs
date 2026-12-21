@@ -24,14 +24,23 @@ export function readOssSettings(env) {
     throw new Error('OSS bucket、region 或路径前缀无效');
   }
   const endpoint = env.RELEASE_OSS_ENDPOINT?.trim();
+  let normalizedEndpoint;
   if (endpoint) {
     const url = new URL(endpoint);
     if (url.protocol !== 'https:' || url.username || url.password ||
         url.pathname !== '/' || url.search || url.hash) {
       throw new Error('OSS 自定义 endpoint 必须是 HTTPS origin');
     }
+    normalizedEndpoint = url.origin;
   }
-  return { bucket, region, prefix, endpoint, accessKeyId: env.OSS_ACCESS_KEY_ID, accessKeySecret: env.OSS_ACCESS_KEY_SECRET };
+  const objectAcl = (env.RELEASE_OSS_OBJECT_ACL?.trim() || 'private');
+  if (!['private', 'public-read'].includes(objectAcl)) {
+    throw new Error('OSS 对象 ACL 仅支持 private 或 public-read');
+  }
+  return {
+    bucket, region, prefix, endpoint: normalizedEndpoint, objectAcl,
+    accessKeyId: env.OSS_ACCESS_KEY_ID, accessKeySecret: env.OSS_ACCESS_KEY_SECRET,
+  };
 }
 
 function createClient({ bucket, region, endpoint, accessKeyId, accessKeySecret }) {
@@ -49,9 +58,22 @@ function uploadErrorLabel(error) {
     /^[a-z0-9_-]+$/i.test(String(value ?? '')) && value !== 'Error') ?? '未知错误';
 }
 
-async function uploadObject(client, key, file, size, sha256) {
+function contentTypeForArtifact(artifactName) {
+  if (artifactName.endsWith('.apk')) return 'application/vnd.android.package-archive';
+  return 'application/octet-stream';
+}
+
+async function uploadObject(client, key, file, size, sha256, { objectAcl = 'private', artifactName = '' } = {}) {
+  const headers = {
+    'x-oss-object-acl': objectAcl,
+    'x-oss-forbid-overwrite': 'true',
+    ...(objectAcl === 'public-read' ? {
+      'Cache-Control': 'public, max-age=31536000, immutable',
+      'Content-Type': contentTypeForArtifact(artifactName),
+    } : {}),
+  };
   const options = {
-    headers: { 'x-oss-object-acl': 'private', 'x-oss-forbid-overwrite': 'true' },
+    headers,
     meta: { sha256 },
   };
   let uploadId;
@@ -80,36 +102,59 @@ async function uploadObject(client, key, file, size, sha256) {
   }
 }
 
-export async function describeOssObject({ client, key, artifactName, sha256, size, fetchImpl = fetch }) {
+async function probeDownload(url, size, fetchImpl) {
+  const response = await fetchImpl(url, {
+    headers: { Range: 'bytes=0-0' },
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (response.status === 400) {
+    const forbidden = /<Code>ApkDownloadForbidden<\/Code>/.test(await response.text());
+    return { ok: false, status: 400, error: forbidden ? 'ApkDownloadForbidden' : 'HTTP 400' };
+  }
+  await response.body?.cancel();
+  if ((response.status === 206 && response.headers.get('content-range') === `bytes 0-0/${size}`)
+    || (response.status === 200 && Number(response.headers.get('content-length')) === size)) {
+    return { ok: true, status: response.status };
+  }
+  return { ok: false, status: response.status, error: `HTTP ${response.status}` };
+}
+
+export async function describeOssObject({
+  client, key, artifactName, sha256, size, objectAcl = 'private', publicOrigin, fetchImpl = fetch,
+}) {
   const stored = await client.head(key);
   if (stored.meta?.sha256 !== sha256 || Number(stored.res?.headers?.['content-length']) !== size) {
     throw new Error('OSS 对象与待备份产物不一致');
   }
-  const expiresSeconds = 604_800;
-  const expiresAt = new Date(Date.now() + expiresSeconds * 1000).toISOString();
-  const entry = { fileName: artifactName, key, sha256, sizeBytes: size };
+  const entry = {
+    fileName: artifactName, key, sha256, sizeBytes: size,
+    ...(objectAcl === 'public-read' ? { acl: 'public-read' } : {}),
+  };
   try {
+    if (objectAcl === 'public-read') {
+      const origin = publicOrigin?.replace(/\/$/, '');
+      if (!origin) throw new Error('OSS 公有读下载缺少目标 origin');
+      const url = `${origin}/${key}`;
+      let probe = await probeDownload(url, size, fetchImpl);
+      if (!probe.ok && probe.status === 403 && typeof client.putACL === 'function') {
+        await client.putACL(key, 'public-read');
+        probe = await probeDownload(url, size, fetchImpl);
+      }
+      return probe.ok ? { ...entry, url } : { ...entry, downloadError: probe.error };
+    }
+    const expiresSeconds = 604_800;
+    const expiresAt = new Date(Date.now() + expiresSeconds * 1000).toISOString();
     const url = await client.signatureUrlV4('GET', expiresSeconds, undefined, key);
-    const response = await fetchImpl(url, {
-      headers: { Range: 'bytes=0-0' },
-      signal: AbortSignal.timeout(15_000),
-    });
-    if (response.status === 400) {
-      const forbidden = /<Code>ApkDownloadForbidden<\/Code>/.test(await response.text());
-      return { ...entry, downloadError: forbidden ? 'ApkDownloadForbidden' : 'HTTP 400' };
-    }
-    await response.body?.cancel();
-    if ((response.status === 206 && response.headers.get('content-range') === `bytes 0-0/${size}`)
-      || (response.status === 200 && Number(response.headers.get('content-length')) === size)) {
-      return { ...entry, expiresAt, url };
-    }
-    return { ...entry, downloadError: `HTTP ${response.status}` };
+    const probe = await probeDownload(url, size, fetchImpl);
+    return probe.ok ? { ...entry, expiresAt, url } : { ...entry, downloadError: probe.error };
   } catch (error) {
     return { ...entry, downloadError: uploadErrorLabel(error) };
   }
 }
 
 export async function backupToOss({ settings, platform, entries, dir, client = createClient(settings), fetchImpl = fetch }) {
+  const objectAcl = settings.objectAcl ?? 'private';
+  const publicOrigin = settings.endpoint || `https://${settings.bucket}.oss-${settings.region}.aliyuncs.com`;
   const files = [];
   for (const { artifactName, sha256 } of entries) {
     const expectedExtension = platform === 'ios' ? '.ipa' : '.apk';
@@ -122,8 +167,8 @@ export async function backupToOss({ settings, platform, entries, dir, client = c
     const file = path.join(dir, artifactName);
     const size = statSync(file).size;
     const key = `${settings.prefix}/appupdate/${artifactName}`;
-    await uploadObject(client, key, file, size, sha256);
-    files.push(await describeOssObject({ client, key, artifactName, sha256, size, fetchImpl }));
+    await uploadObject(client, key, file, size, sha256, { objectAcl, artifactName });
+    files.push(await describeOssObject({ client, key, artifactName, sha256, size, objectAcl, publicOrigin, fetchImpl }));
   }
   return { bucket: settings.bucket, region: settings.region, files };
 }
