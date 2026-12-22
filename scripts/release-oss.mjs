@@ -63,12 +63,32 @@ function contentTypeForArtifact(artifactName) {
   return 'application/octet-stream';
 }
 
-async function uploadObject(client, key, file, size, sha256, { objectAcl = 'private', artifactName = '' } = {}) {
+const PROD_ANDROID_APK_PATTERN = /^([a-zA-Z0-9][a-zA-Z0-9._-]*_Android(?:_global)?)_\d+\.\d+\.\d+-\d+_prod\.apk$/;
+
+export function resolveLatestArtifactName({ artifactName, platform, releaseEnv }) {
+  if (platform !== 'android' || releaseEnv !== 'production') return null;
+  const match = PROD_ANDROID_APK_PATTERN.exec(String(artifactName ?? ''));
+  return match ? `${match[1]}_latest.apk` : null;
+}
+
+async function uploadObject(
+  client,
+  key,
+  file,
+  size,
+  sha256,
+  {
+    objectAcl = 'private',
+    artifactName = '',
+    allowOverwrite = false,
+    cacheControl = 'public, max-age=31536000, immutable',
+  } = {},
+) {
   const headers = {
     'x-oss-object-acl': objectAcl,
-    'x-oss-forbid-overwrite': 'true',
+    ...(!allowOverwrite ? { 'x-oss-forbid-overwrite': 'true' } : {}),
     ...(objectAcl === 'public-read' ? {
-      'Cache-Control': 'public, max-age=31536000, immutable',
+      'Cache-Control': cacheControl,
       'Content-Type': contentTypeForArtifact(artifactName),
     } : {}),
   };
@@ -96,7 +116,7 @@ async function uploadObject(client, key, file, size, sha256, { objectAcl = 'priv
         console.warn(`[oss] 清理分片上传失败（${uploadErrorLabel(cleanupError)}）`);
       }
     }
-    if (error?.code !== 'FileAlreadyExists' && error?.status !== 409) {
+    if (allowOverwrite || (error?.code !== 'FileAlreadyExists' && error?.status !== 409)) {
       throw new Error(`OSS ${size >= MULTIPART_THRESHOLD ? '分片上传' : '上传'}失败（${uploadErrorLabel(error)}）`);
     }
   }
@@ -152,11 +172,19 @@ export async function describeOssObject({
   }
 }
 
-export async function backupToOss({ settings, platform, entries, dir, client = createClient(settings), fetchImpl = fetch }) {
+export async function backupToOss({
+  settings,
+  platform,
+  releaseEnv,
+  entries,
+  dir,
+  client = createClient(settings),
+  fetchImpl = fetch,
+}) {
   const objectAcl = settings.objectAcl ?? 'private';
   const publicOrigin = settings.endpoint || `https://${settings.bucket}.oss-${settings.region}.aliyuncs.com`;
   const files = [];
-  for (const { artifactName, sha256 } of entries) {
+  for (const { artifactName, sha256, releaseEnv: entryReleaseEnv } of entries) {
     const expectedExtension = platform === 'ios' ? '.ipa' : '.apk';
     if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(artifactName)
         || !artifactName.endsWith(expectedExtension)
@@ -168,7 +196,35 @@ export async function backupToOss({ settings, platform, entries, dir, client = c
     const size = statSync(file).size;
     const key = `${settings.prefix}/appupdate/${artifactName}`;
     await uploadObject(client, key, file, size, sha256, { objectAcl, artifactName });
-    files.push(await describeOssObject({ client, key, artifactName, sha256, size, objectAcl, publicOrigin, fetchImpl }));
+    const record = await describeOssObject({ client, key, artifactName, sha256, size, objectAcl, publicOrigin, fetchImpl });
+
+    // 仅正式环境 Android APK 额外覆盖写入固定 latest 指针，test 与 iOS 均不写入。
+    const latestName = resolveLatestArtifactName({
+      artifactName,
+      platform,
+      releaseEnv: entryReleaseEnv ?? releaseEnv,
+    });
+    if (latestName) {
+      const latestKey = `${settings.prefix}/appupdate/${latestName}`;
+      await uploadObject(client, latestKey, file, size, sha256, {
+        objectAcl,
+        artifactName: latestName,
+        allowOverwrite: true,
+        cacheControl: 'public, max-age=300, must-revalidate',
+      });
+      record.latest = await describeOssObject({
+        client,
+        key: latestKey,
+        artifactName: latestName,
+        sha256,
+        size,
+        objectAcl,
+        publicOrigin,
+        fetchImpl,
+      });
+    }
+
+    files.push(record);
   }
   return { bucket: settings.bucket, region: settings.region, files };
 }

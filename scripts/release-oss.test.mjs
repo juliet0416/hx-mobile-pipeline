@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { backupToOss, describeOssObject, readOssSettings } from './release-oss.mjs';
+import { backupToOss, describeOssObject, readOssSettings, resolveLatestArtifactName } from './release-oss.mjs';
 
 function downloadProbe(size) {
   return async (_url, { headers }) => {
@@ -199,6 +199,135 @@ test('supports public-read object ACL with permanent custom-domain download URL'
       acl: 'public-read',
       url: `https://cdnhx.ottermind.cn/mobile/appupdate/${artifactName}`,
     });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('derives latest APK pointer name only for production Android APK artifacts', () => {
+  assert.equal(
+    resolveLatestArtifactName({
+      artifactName: 'huixin_Android_global_1.1.10-20_prod.apk',
+      platform: 'android',
+      releaseEnv: 'production',
+    }),
+    'huixin_Android_global_latest.apk',
+  );
+  assert.equal(
+    resolveLatestArtifactName({
+      artifactName: 'huixin_Android_1.1.10-20_prod.apk',
+      platform: 'android',
+      releaseEnv: 'production',
+    }),
+    'huixin_Android_latest.apk',
+  );
+  assert.equal(
+    resolveLatestArtifactName({
+      artifactName: 'huixin_Android_global_1.1.10-20_test.apk',
+      platform: 'android',
+      releaseEnv: 'test',
+    }),
+    null,
+  );
+  assert.equal(
+    resolveLatestArtifactName({
+      artifactName: 'huixin_iOS_1.1.10-20_prod.ipa',
+      platform: 'ios',
+      releaseEnv: 'production',
+    }),
+    null,
+  );
+});
+
+test('updates overwritable latest APK pointer on production Android builds and skips it on test builds', async () => {
+  const settings = readOssSettings({
+    RELEASE_OSS_ENABLED: 'true',
+    RELEASE_OSS_BUCKET: 'huixi-dowload',
+    RELEASE_OSS_REGION: 'cn-beijing',
+    RELEASE_OSS_PREFIX: 'mobile/',
+    RELEASE_OSS_ENDPOINT: 'https://cdnhx.ottermind.cn/',
+    RELEASE_OSS_OBJECT_ACL: 'public-read',
+    OSS_ACCESS_KEY_ID: 'fixture',
+    OSS_ACCESS_KEY_SECRET: 'fixture',
+  });
+  const dir = mkdtempSync(path.join(tmpdir(), 'mobile-oss-latest-'));
+  try {
+    const prodName = 'huixin_Android_global_1.1.10-20_prod.apk';
+    const testName = 'huixin_Android_global_1.1.10-21_test.apk';
+    const sha256 = 'd'.repeat(64);
+    writeFileSync(path.join(dir, prodName), 'hello');
+    writeFileSync(path.join(dir, testName), 'hello');
+
+    const puts = [];
+    const heads = [];
+    const probed = [];
+    const client = {
+      async put(key, _file, options) {
+        puts.push({ key, headers: options.headers, meta: options.meta });
+      },
+      async head(key) {
+        heads.push(key);
+        return { meta: { sha256 }, res: { headers: { 'content-length': '5' } } };
+      },
+    };
+    const fetchImpl = async (url) => {
+      probed.push(url);
+      return new Response('h', { status: 206, headers: { 'content-range': 'bytes 0-0/5' } });
+    };
+
+    const prodManifest = await backupToOss({
+      settings,
+      platform: 'android',
+      releaseEnv: 'production',
+      entries: [{ artifactName: prodName, sha256 }],
+      dir,
+      client,
+      fetchImpl,
+    });
+
+    assert.equal(puts.length, 2);
+    assert.equal(puts[0].key, `mobile/appupdate/${prodName}`);
+    assert.equal(puts[0].headers['x-oss-forbid-overwrite'], 'true');
+    assert.equal(puts[0].headers['Cache-Control'], 'public, max-age=31536000, immutable');
+
+    assert.equal(puts[1].key, 'mobile/appupdate/huixin_Android_global_latest.apk');
+    assert.equal(puts[1].headers['x-oss-forbid-overwrite'], undefined);
+    assert.equal(puts[1].headers['x-oss-object-acl'], 'public-read');
+    assert.equal(puts[1].headers['Cache-Control'], 'public, max-age=300, must-revalidate');
+    assert.equal(puts[1].headers['Content-Type'], 'application/vnd.android.package-archive');
+    assert.equal(puts[1].meta.sha256, sha256);
+
+    assert.deepEqual(heads, [
+      `mobile/appupdate/${prodName}`,
+      'mobile/appupdate/huixin_Android_global_latest.apk',
+    ]);
+    assert.deepEqual(probed, [
+      `https://cdnhx.ottermind.cn/mobile/appupdate/${prodName}`,
+      'https://cdnhx.ottermind.cn/mobile/appupdate/huixin_Android_global_latest.apk',
+    ]);
+    assert.deepEqual(prodManifest.files[0].latest, {
+      fileName: 'huixin_Android_global_latest.apk',
+      key: 'mobile/appupdate/huixin_Android_global_latest.apk',
+      sha256,
+      sizeBytes: 5,
+      acl: 'public-read',
+      url: 'https://cdnhx.ottermind.cn/mobile/appupdate/huixin_Android_global_latest.apk',
+    });
+
+    // test 环境绝不覆盖 latest 指针
+    puts.length = 0;
+    const testManifest = await backupToOss({
+      settings,
+      platform: 'android',
+      releaseEnv: 'test',
+      entries: [{ artifactName: testName, sha256 }],
+      dir,
+      client,
+      fetchImpl,
+    });
+    assert.equal(puts.length, 1);
+    assert.equal(puts[0].key, `mobile/appupdate/${testName}`);
+    assert.equal(testManifest.files[0].latest, undefined);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

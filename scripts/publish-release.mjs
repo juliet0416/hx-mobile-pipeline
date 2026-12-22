@@ -190,14 +190,15 @@ async function main() {
       fail('切换 Release 正式发布状态失败');
     }
     for (const summary of oss ? summaries : []) {
-      const manifest = await backupToOss({ settings: oss, platform, entries: [summary], dir });
+      const manifest = await backupToOss({ settings: oss, platform, releaseEnv, entries: [summary], dir });
       const manifestPath = path.join(dir, `${summary.artifactName}.oss.json`);
       writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
       const manifestUpload = gh(['release', 'upload', plan.tag, '--repo', repo, '--clobber', manifestPath]);
       if (manifestUpload !== 0) fail('上传私有 OSS 下载清单失败');
       console.log('[release] OSS 备份已完成，备份清单已写入私有 Release');
-      for (const { downloadError } of manifest.files) {
+      for (const { downloadError, latest } of manifest.files) {
         if (downloadError) console.warn(`[release] OSS 下载链接暂不可用（${downloadError}），请从私库 Release 下载`);
+        if (latest?.downloadError) console.warn(`[release] OSS latest 指针暂不可用（${latest.downloadError}）`);
       }
     }
   }
