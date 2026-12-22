@@ -58,6 +58,16 @@ on:
         required: true
         default: true
         type: boolean
+      clear_cache:
+        description: '忽略已有构建缓存'
+        required: true
+        default: false
+        type: boolean
+      android_architectures:
+        description: '可选：覆盖 Android ABI（默认 arm64-v8a；需兼容 32 位可填 arm64-v8a,armeabi-v7a）'
+        required: false
+        default: ''
+        type: string
   repository_dispatch:
     types: [mobile-android-release, android-apk-release]
 
@@ -87,6 +97,8 @@ env:
   MOBILE_GLOBAL_API_BASE_URL: ${{ vars.MOBILE_GLOBAL_API_BASE_URL }}
   MOBILE_ARTIFACT_PREFIX: ${{ secrets.MOBILE_ARTIFACT_PREFIX || vars.MOBILE_ARTIFACT_PREFIX || 'mobile-app' }}
   RELEASE_TAG_PREFIX: ${{ secrets.RELEASE_TAG_PREFIX || vars.RELEASE_TAG_PREFIX }}
+  CLEAR_CACHE: ${{ github.event.client_payload.clear_cache || inputs.clear_cache }}
+  ANDROID_ARCHITECTURES: ${{ github.event.client_payload.android_architectures || inputs.android_architectures || 'arm64-v8a' }}
   UPLOAD_RELEASE: ${{ (toJSON(github.event.client_payload.upload_private_release) == 'false' || github.event.client_payload.upload_private_release == 'false' || toJSON(github.event.client_payload.upload_release) == 'false') && 'false' || (github.event_name == 'workflow_dispatch' && inputs.upload_release == false && 'false' || 'true') }}
 
 jobs:
@@ -167,6 +179,16 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Restore Bun download cache
+        if: env.CLEAR_CACHE != 'true'
+        continue-on-error: true
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-download-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/native/toolchain.json') }}-${{ hashFiles('source/bun.lock') }}
+          restore-keys: |
+            bun-download-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/native/toolchain.json') }}-
+
       - name: Prepare shared mobile dependencies
         uses: ./.github/actions/prepare-mobile
         with:
@@ -178,15 +200,57 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Setup Gradle
+      - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
         with:
-          cache-disabled: true
+          cache-read-only: false
+          cache-write-only: ${{ env.CLEAR_CACHE == 'true' }}
+          cache-cleanup: on-success
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
+
+      - name: Resolve Android cache paths
+        id: android-cache
+        run: |
+          METRO_DIR=$(node -p "require('path').join(require('os').tmpdir(), 'metro-cache')")
+          mkdir -p "$METRO_DIR" "$HOME/.cache/ccache"
+          echo "metro_dir=$METRO_DIR" >> "$GITHUB_OUTPUT"
+
+      - name: Setup ccache for Android NDK
+        id: ccache
+        run: |
+          set -euo pipefail
+          if ! command -v ccache >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq ccache
+          fi
+          CCACHE_BIN=$(command -v ccache)
+          echo "bin=$CCACHE_BIN" >> "$GITHUB_OUTPUT"
+          ccache --version | head -n 1
+
+      - name: Cache Android NDK ccache
+        if: env.CLEAR_CACHE != 'true'
+        continue-on-error: true
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: android-ccache-v1-${{ runner.os }}-${{ env.ANDROID_ARCHITECTURES }}-${{ hashFiles('source/bun.lock', 'source/apps/mobile/modules/**', 'source/apps/mobile/plugins/**') }}
+          restore-keys: |
+            android-ccache-v1-${{ runner.os }}-${{ env.ANDROID_ARCHITECTURES }}-${{ hashFiles('source/bun.lock') }}-
+            android-ccache-v1-${{ runner.os }}-${{ env.ANDROID_ARCHITECTURES }}-
+
+      - name: Cache Metro transform cache
+        if: env.CLEAR_CACHE != 'true'
+        continue-on-error: true
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.android-cache.outputs.metro_dir }}
+          key: metro-cache-v1-${{ runner.os }}-android-${{ hashFiles('source/bun.lock', 'source/apps/mobile/metro.config.js', 'source/apps/mobile/babel.config.js') }}
+          restore-keys: |
+            metro-cache-v1-${{ runner.os }}-android-
 
       - name: Restore optional Firebase configuration
         env:
@@ -242,7 +306,25 @@ jobs:
         working-directory: source/apps/mobile/android
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
-        run: ./gradlew assembleRelease --no-daemon --stacktrace
+          CI_ANDROID_CCACHE: '1'
+          CI_CCACHE_BIN: ${{ steps.ccache.outputs.bin }}
+          CCACHE_MAXSIZE: 1.5G
+          CCACHE_COMPILERCHECK: content
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_NOHASHDIR: 'true'
+        run: |
+          set -euo pipefail
+          [[ "$ANDROID_ARCHITECTURES" =~ ^[a-z0-9_,-]+$ ]] || { echo "Invalid ANDROID_ARCHITECTURES: $ANDROID_ARCHITECTURES" >&2; exit 1; }
+          export CCACHE_DIR="$HOME/.cache/ccache"
+          ccache --zero-stats || true
+          ./gradlew assembleRelease \
+            --init-script "$GITHUB_WORKSPACE/scripts/ci/gradle-speed.init.gradle" \
+            --no-daemon --stacktrace --build-cache --parallel \
+            -Dorg.gradle.jvmargs="-Xmx6144m -XX:MaxMetaspaceSize=1536m -XX:+UseParallelGC -Dfile.encoding=UTF-8" \
+            -Pkotlin.daemon.jvmargs="-Xmx2048m -XX:MaxMetaspaceSize=512m" \
+            -PreactNativeArchitectures="$ANDROID_ARCHITECTURES" \
+            -x lintVitalRelease -x lintVitalAnalyzeRelease
+          ccache --show-stats || true
 
       - name: Collect Android artifact
         shell: bash

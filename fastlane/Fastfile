@@ -80,13 +80,19 @@ platform :ios do
       in_house: false
     )
 
-    upload_to_testflight(
+    changelog = ENV["IOS_TESTFLIGHT_CHANGELOG"]&.strip
+    upload_options = {
       api_key: api_key,
       ipa: require_env!("IOS_IPA_PATH"),
       app_identifier: require_env!("IOS_APP_BUNDLE_ID"),
-      changelog: ENV["IOS_TESTFLIGHT_CHANGELOG"],
       skip_waiting_for_build_processing: true,
       distribute_external: false
-    )
+    }
+    # 仅在提供了非默认测试说明时才传 changelog；否则 pilot 会忽略 skip_waiting_for_build_processing 并阻塞等待 Apple 处理约 5 分钟。
+    if changelog && !changelog.empty? && changelog != "Mobile app build"
+      upload_options[:changelog] = changelog
+    end
+
+    upload_to_testflight(**upload_options)
   end
 end

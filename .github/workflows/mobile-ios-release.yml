@@ -42,9 +42,9 @@ on:
         default: true
         type: boolean
       what_to_test:
-        description: 'TestFlight What to Test 文案'
+        description: 'TestFlight What to Test 文案（留空则上传后立即结束，不等待 Apple 处理）'
         required: false
-        default: 'Mobile app build'
+        default: ''
         type: string
       clear_cache:
         description: '忽略已有构建缓存'
@@ -58,7 +58,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ios-distribution
+  group: ios-distribution-${{ github.event.client_payload.release_env || inputs.release_env || 'test' }}
   cancel-in-progress: false
 
 env:
@@ -74,7 +74,7 @@ env:
   RELEASE_TAG_PREFIX: ${{ secrets.RELEASE_TAG_PREFIX || vars.RELEASE_TAG_PREFIX }}
   SUBMIT_TO_STORE: ${{ (toJSON(github.event.client_payload.submit) == 'true' || (github.event_name == 'workflow_dispatch' && inputs.submit == true)) && 'true' || 'false' }}
   UPLOAD_RELEASE: ${{ (toJSON(github.event.client_payload.upload_private_release) == 'false' || github.event.client_payload.upload_private_release == 'false' || toJSON(github.event.client_payload.upload_release) == 'false') && 'false' || (github.event_name == 'workflow_dispatch' && inputs.upload_release == false && 'false' || 'true') }}
-  IOS_TESTFLIGHT_CHANGELOG: ${{ github.event.client_payload.what_to_test || inputs.what_to_test || 'Mobile app build' }}
+  IOS_TESTFLIGHT_CHANGELOG: ${{ github.event.client_payload.what_to_test || inputs.what_to_test || '' }}
   CLEAR_CACHE: ${{ github.event.client_payload.clear_cache || inputs.clear_cache }}
 
 jobs:
@@ -150,6 +150,16 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      - name: Restore Bun download cache
+        if: env.CLEAR_CACHE != 'true'
+        continue-on-error: true
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-download-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/native/toolchain.json') }}-${{ hashFiles('source/bun.lock') }}
+          restore-keys: |
+            bun-download-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/native/toolchain.json') }}-
+
       - name: Prepare shared mobile dependencies
         uses: ./.github/actions/prepare-mobile
         with:
@@ -165,6 +175,26 @@ jobs:
         run: |
           xcodebuild -version
           swift --version
+
+      - name: Resolve iOS cache metadata
+        id: ios-cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcode_fingerprint="$(xcodebuild -version | tr '\n' ' ' | sed 's/[[:space:]]\+/ /g')"
+          xcode_hash="$(printf '%s' "$xcode_fingerprint" | shasum -a 256 | cut -d ' ' -f1)"
+          metro_dir="$(node -p "require('path').join(require('os').tmpdir(), 'metro-cache')")"
+          mkdir -p "$HOME/Library/Caches/CocoaPods" "$HOME/.cache/ccache" "$metro_dir"
+          echo "xcode_hash=$xcode_hash" >> "$GITHUB_OUTPUT"
+          echo "metro_dir=$metro_dir" >> "$GITHUB_OUTPUT"
+
+      - name: Setup ccache for Xcode
+        run: |
+          set -euo pipefail
+          if ! command -v ccache >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install ccache
+          fi
+          ccache --version | head -n 1
 
       - name: Resolve app version and artifact name
         id: build_env
@@ -212,13 +242,52 @@ jobs:
           IOS_PROFILE_WIDGET_BASE64: ${{ secrets.IOS_PROFILE_WIDGET_BASE64 }}
         run: bash scripts/install-ios-signing.sh
 
+      - name: Cache CocoaPods
+        if: env.CLEAR_CACHE != 'true'
+        continue-on-error: true
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/CocoaPods
+            source/apps/mobile/ios/Pods
+          key: ios-pods-v2-${{ runner.os }}-${{ hashFiles('source/bun.lock', 'source/apps/mobile/ios/Podfile') }}
+          restore-keys: |
+            ios-pods-v2-${{ runner.os }}-
+
       - name: Install CocoaPods dependencies
         working-directory: source/apps/mobile/ios
+        env:
+          USE_CCACHE: '1'
         run: pod install
+
+      - name: Cache Xcode ccache
+        if: env.CLEAR_CACHE != 'true'
+        continue-on-error: true
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ios-ccache-v1-${{ runner.os }}-${{ steps.ios-cache.outputs.xcode_hash }}-${{ hashFiles('source/bun.lock', 'source/apps/mobile/ios/Podfile.lock', 'source/apps/mobile/modules/**', 'source/apps/mobile/plugins/**') }}
+          restore-keys: |
+            ios-ccache-v1-${{ runner.os }}-${{ steps.ios-cache.outputs.xcode_hash }}-${{ hashFiles('source/bun.lock', 'source/apps/mobile/ios/Podfile.lock') }}-
+            ios-ccache-v1-${{ runner.os }}-${{ steps.ios-cache.outputs.xcode_hash }}-
+
+      - name: Cache Metro transform cache
+        if: env.CLEAR_CACHE != 'true'
+        continue-on-error: true
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.ios-cache.outputs.metro_dir }}
+          key: metro-cache-v1-${{ runner.os }}-ios-${{ hashFiles('source/bun.lock', 'source/apps/mobile/metro.config.js', 'source/apps/mobile/babel.config.js') }}
+          restore-keys: |
+            metro-cache-v1-${{ runner.os }}-ios-
 
       - name: Build signed IPA
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          CCACHE_MAXSIZE: 1.5G
+          CCACHE_COMPILERCHECK: content
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_NOHASHDIR: 'true'
           MOBILE_APP_ROOT: ${{ github.workspace }}/source/apps/mobile
           IOS_OUTPUT_DIR: ${{ github.workspace }}/.private/artifacts
           IOS_BUILD_LOG_DIR: ${{ runner.temp }}/gym-logs
@@ -235,8 +304,12 @@ jobs:
           IOS_WIDGET_BUNDLE_ID: ${{ secrets.IOS_WIDGET_BUNDLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          set -euo pipefail
+          export CCACHE_DIR="$HOME/.cache/ccache"
           mkdir -p .private/artifacts "$IOS_BUILD_LOG_DIR" "$IOS_DERIVED_DATA_PATH"
+          ccache --zero-stats || true
           bundle exec fastlane ios build_ipa
+          ccache --show-stats || true
 
       - name: Collect IPA artifact
         shell: bash

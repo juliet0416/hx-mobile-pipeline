@@ -30,11 +30,19 @@ runs:
       working-directory: ${{ inputs.source }}
       env:
         NODE_ENV: development
+        ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+        PUPPETEER_SKIP_DOWNLOAD: '1'
       run: |
         set -euo pipefail
         test ! -e node_modules || { echo 'Fresh checkout required: node_modules already exists' >&2; exit 1; }
         test -z "$(git status --porcelain --untracked-files=no)" || { echo 'Source checkout must be clean before preparation' >&2; exit 1; }
-        bun install --frozen-lockfile --backend=copyfile
+        ROOT_WORKSPACE=$(node -p "JSON.parse(require('fs').readFileSync('package.json', 'utf8')).name")
+        if [ "$(uname -s)" = "Darwin" ]; then
+          INSTALL_BACKEND="clonefile"
+        else
+          INSTALL_BACKEND="copyfile"
+        fi
+        bun install --filter mobile --filter "$ROOT_WORKSPACE" --frozen-lockfile --backend="$INSTALL_BACKEND"
         git diff --exit-code -- bun.lock package.json
     - name: Prepare verified native prebuilts
       shell: bash

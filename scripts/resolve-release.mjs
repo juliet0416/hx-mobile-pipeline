@@ -12,6 +12,7 @@
 import { appendFileSync } from 'node:fs';
 
 import {
+  alignIosBuildNumberForReleaseEnv,
   parseBuildNumberOffset,
   parseBuildNumber,
   parsePlatform,
@@ -62,7 +63,8 @@ async function main() {
     if (explicit) {
       buildNumber = parseBuildNumber(explicit);
     } else if (platform === 'ios') {
-      buildNumber = parseBuildNumber(await resolveStoreBuildNumber({ platform, offset }));
+      const storeBuildNumber = await resolveStoreBuildNumber({ platform, offset });
+      buildNumber = alignIosBuildNumberForReleaseEnv(storeBuildNumber, releaseEnv);
     } else if (runNumber) {
       const base = parseBuildNumberOffset(readEnv('ANDROID_VERSION_CODE_BASE', '0'));
       buildNumber = parseBuildNumber(base + Number(parseBuildNumber(runNumber)) + offset);

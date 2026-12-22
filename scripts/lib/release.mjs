@@ -80,6 +80,20 @@ export function parseBuildNumberOffset(raw) {
 }
 
 /**
+ * 同一个 iOS Bundle ID 同时并发构建 test / production 时，
+ * 按 release_env 分配奇偶构建号（test 用奇数、production 用偶数），
+ * 避免两路并发查询 App Store Connect 拿到相同的 CFBundleVersion 导致上传冲突。
+ */
+export function alignIosBuildNumberForReleaseEnv(buildNumber, releaseEnv) {
+  const number = Number(parseBuildNumber(buildNumber));
+  const env = parseReleaseEnv(releaseEnv);
+  const wantEven = env === 'production';
+  const isEven = number % 2 === 0;
+  const aligned = wantEven === isEven ? number : number + 1;
+  return parseBuildNumber(aligned);
+}
+
+/**
  * 不依赖应用商店时的构建号来源：自 epoch 起的分钟数。
  * 同一分钟内重复构建会得到相同编号，需要时可显式传 build_number 或 offset。
  */

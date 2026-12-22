@@ -4,6 +4,7 @@ import test from 'node:test';
 
 import {
   MAX_VERSION_CODE,
+  alignIosBuildNumberForReleaseEnv,
   buildArtifactName,
   buildReleaseTag,
   parseAppConfigVersion,
@@ -38,6 +39,15 @@ test('resolveRegion 仅为 cn 设置区域', () => {
   assert.equal(resolveRegion('cn'), 'cn');
   assert.equal(resolveRegion('global'), '');
   assert.equal(resolveRegion('production'), '');
+});
+
+test('alignIosBuildNumberForReleaseEnv 为 test 和 production 分配互不冲突的奇偶构建号', () => {
+  // 当 ASC 最新为 10，两路并发都算得候选 11 时，test=11，production=12
+  assert.equal(alignIosBuildNumberForReleaseEnv('11', 'test'), '11');
+  assert.equal(alignIosBuildNumberForReleaseEnv('11', 'production'), '12');
+  // 当 ASC 最新为 11，两路并发都算得候选 12 时，test=13，production=12
+  assert.equal(alignIosBuildNumberForReleaseEnv('12', 'test'), '13');
+  assert.equal(alignIosBuildNumberForReleaseEnv('12', 'production'), '12');
 });
 
 test('resolveBuildNumber 优先显式值，否则按分钟递增', () => {
