@@ -184,7 +184,7 @@ jobs:
           xcode_fingerprint="$(xcodebuild -version | tr '\n' ' ' | sed 's/[[:space:]]\+/ /g')"
           xcode_hash="$(printf '%s' "$xcode_fingerprint" | shasum -a 256 | cut -d ' ' -f1)"
           metro_dir="$(node -p "require('path').join(require('os').tmpdir(), 'metro-cache')")"
-          mkdir -p "$HOME/Library/Caches/CocoaPods" "$HOME/.cache/ccache" "$metro_dir"
+          mkdir -p "$HOME/Library/Caches/CocoaPods" "$HOME/Library/Caches/ccache" "$metro_dir"
           echo "xcode_hash=$xcode_hash" >> "$GITHUB_OUTPUT"
           echo "metro_dir=$metro_dir" >> "$GITHUB_OUTPUT"
 
@@ -265,11 +265,11 @@ jobs:
         continue-on-error: true
         uses: actions/cache@v4
         with:
-          path: ~/.cache/ccache
-          key: ios-ccache-v1-${{ runner.os }}-${{ steps.ios-cache.outputs.xcode_hash }}-${{ hashFiles('source/bun.lock', 'source/apps/mobile/ios/Podfile.lock', 'source/apps/mobile/modules/**', 'source/apps/mobile/plugins/**') }}
+          path: ~/Library/Caches/ccache
+          key: ios-ccache-v2-${{ runner.os }}-${{ steps.ios-cache.outputs.xcode_hash }}-${{ hashFiles('source/bun.lock', 'source/apps/mobile/ios/Podfile.lock', 'source/apps/mobile/modules/**', 'source/apps/mobile/plugins/**') }}
           restore-keys: |
-            ios-ccache-v1-${{ runner.os }}-${{ steps.ios-cache.outputs.xcode_hash }}-${{ hashFiles('source/bun.lock', 'source/apps/mobile/ios/Podfile.lock') }}-
-            ios-ccache-v1-${{ runner.os }}-${{ steps.ios-cache.outputs.xcode_hash }}-
+            ios-ccache-v2-${{ runner.os }}-${{ steps.ios-cache.outputs.xcode_hash }}-${{ hashFiles('source/bun.lock', 'source/apps/mobile/ios/Podfile.lock') }}-
+            ios-ccache-v2-${{ runner.os }}-${{ steps.ios-cache.outputs.xcode_hash }}-
 
       - name: Cache Metro transform cache
         if: env.CLEAR_CACHE != 'true'
@@ -305,8 +305,12 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
           set -euo pipefail
-          export CCACHE_DIR="$HOME/.cache/ccache"
-          mkdir -p .private/artifacts "$IOS_BUILD_LOG_DIR" "$IOS_DERIVED_DATA_PATH"
+          export CCACHE_DIR="$HOME/Library/Caches/ccache"
+          export IOS_CCACHE_DIR="$CCACHE_DIR"
+          export IOS_CCACHE_CONFIGPATH="$RUNNER_TEMP/ios-ccache.conf"
+          cp source/node_modules/react-native/scripts/xcode/ccache.conf "$IOS_CCACHE_CONFIGPATH"
+          printf '\ncache_dir = %s\nmax_size = 1.5G\ncompiler_check = content\nbase_dir = %s\nhash_dir = false\n' "$CCACHE_DIR" "$GITHUB_WORKSPACE" >> "$IOS_CCACHE_CONFIGPATH"
+          mkdir -p .private/artifacts "$IOS_BUILD_LOG_DIR" "$IOS_DERIVED_DATA_PATH" "$CCACHE_DIR"
           ccache --zero-stats || true
           bundle exec fastlane ios build_ipa
           ccache --show-stats || true

@@ -36,10 +36,12 @@ test('iOS 工作流按环境防抖、使用 ccache 与稳定 Pods 缓存，Fastf
   assert.match(ios, /group:\s*ios-distribution-\$\{\{.*release_env/);
   assert.match(ios, /cancel-in-progress:\s*true/);
   assert.match(ios, /USE_CCACHE:\s*'1'/);
-  assert.match(ios, /ios-ccache-v1-/);
+  assert.match(ios, /path:\s*~\/Library\/Caches\/ccache/);
+  assert.match(ios, /ios-ccache-v2-/);
   assert.match(ios, /ios-pods-v2-/);
   assert.doesNotMatch(ios, /key:\s*ios-derived-data-/);
   assert.doesNotMatch(ios, /default:\s*'Mobile app build'/);
   assert.match(fastfile, /changelog != "Mobile app build"/);
   assert.match(fastfile, /REACT_NATIVE_PATH=/);
+  assert.match(fastfile, /CCACHE_CONFIGPATH=/);
 });

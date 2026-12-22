@@ -60,6 +60,11 @@ platform :ios do
     # Widget Extension 等未挂载 CocoaPods xcconfig 的 target 没有 PODS_ROOT，
     # 导致 RN 写入的 $(REACT_NATIVE_PATH)=${PODS_ROOT}/../../../../node_modules/react-native 展开成非法路径。
     xcargs_list << "REACT_NATIVE_PATH=#{Shellwords.escape(rn_path)}" if rn_path
+    # xcodebuild 会剥离外部 shell 环境变量，通过 build settings 显式透传 ccache 配置路径给 ccache-clang.sh。
+    ccache_dir = ENV["IOS_CCACHE_DIR"]&.strip
+    ccache_conf = ENV["IOS_CCACHE_CONFIGPATH"]&.strip
+    xcargs_list << "CCACHE_DIR=#{Shellwords.escape(ccache_dir)}" if ccache_dir && !ccache_dir.empty?
+    xcargs_list << "CCACHE_CONFIGPATH=#{Shellwords.escape(ccache_conf)}" if ccache_conf && !ccache_conf.empty?
 
     build_app(
       workspace: File.join(ios_dir, "#{project_name}.xcworkspace"),
