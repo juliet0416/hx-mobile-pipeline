@@ -43,6 +43,14 @@ runs:
           INSTALL_BACKEND="copyfile"
         fi
         bun install --filter mobile --filter "$ROOT_WORKSPACE" --frozen-lockfile --backend="$INSTALL_BACKEND"
+        # apps/mobile/metro.config.js pins react/react-dom to apps/mobile/node_modules/*;
+        # filtered installs hoist them to workspace root when no conflict exists, so mirror when absent.
+        mkdir -p apps/mobile/node_modules
+        for pkg in react react-dom; do
+          if [ ! -e "apps/mobile/node_modules/$pkg" ] && [ -d "node_modules/$pkg" ]; then
+            cp -R "node_modules/$pkg" "apps/mobile/node_modules/$pkg"
+          fi
+        done
         git diff --exit-code -- bun.lock package.json
     - name: Prepare verified native prebuilts
       shell: bash

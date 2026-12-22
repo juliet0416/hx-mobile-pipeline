@@ -76,7 +76,7 @@ permissions:
 
 concurrency:
   group: android-apk-${{ github.event.client_payload.release_env || inputs.release_env || 'test' }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 env:
   SOURCE_REPO: ${{ secrets.RELEASE_SOURCE_REPO }}
@@ -216,8 +216,10 @@ jobs:
         id: android-cache
         run: |
           METRO_DIR=$(node -p "require('path').join(require('os').tmpdir(), 'metro-cache')")
+          ABIS_KEY=$(printf '%s' "$ANDROID_ARCHITECTURES" | tr ',' '-')
           mkdir -p "$METRO_DIR" "$HOME/.cache/ccache"
           echo "metro_dir=$METRO_DIR" >> "$GITHUB_OUTPUT"
+          echo "abis_key=$ABIS_KEY" >> "$GITHUB_OUTPUT"
 
       - name: Setup ccache for Android NDK
         id: ccache
@@ -237,10 +239,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/ccache
-          key: android-ccache-v1-${{ runner.os }}-${{ env.ANDROID_ARCHITECTURES }}-${{ hashFiles('source/bun.lock', 'source/apps/mobile/modules/**', 'source/apps/mobile/plugins/**') }}
+          key: android-ccache-v1-${{ runner.os }}-${{ steps.android-cache.outputs.abis_key }}-${{ hashFiles('source/bun.lock', 'source/apps/mobile/modules/**', 'source/apps/mobile/plugins/**') }}
           restore-keys: |
-            android-ccache-v1-${{ runner.os }}-${{ env.ANDROID_ARCHITECTURES }}-${{ hashFiles('source/bun.lock') }}-
-            android-ccache-v1-${{ runner.os }}-${{ env.ANDROID_ARCHITECTURES }}-
+            android-ccache-v1-${{ runner.os }}-${{ steps.android-cache.outputs.abis_key }}-${{ hashFiles('source/bun.lock') }}-
+            android-ccache-v1-${{ runner.os }}-${{ steps.android-cache.outputs.abis_key }}-
 
       - name: Cache Metro transform cache
         if: env.CLEAR_CACHE != 'true'

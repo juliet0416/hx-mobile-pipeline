@@ -59,7 +59,7 @@ permissions:
 
 concurrency:
   group: ios-distribution-${{ github.event.client_payload.release_env || inputs.release_env || 'test' }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 env:
   SOURCE_REPO: ${{ secrets.RELEASE_SOURCE_REPO }}
