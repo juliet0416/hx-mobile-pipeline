@@ -1,3 +1,5 @@
+require "shellwords"
+
 default_platform(:ios)
 
 def require_env!(name)
@@ -47,6 +49,18 @@ platform :ios do
       )
     end
 
+    rn_path = [
+      File.expand_path("node_modules/react-native", app_root),
+      File.expand_path("../../node_modules/react-native", app_root)
+    ].find { |candidate| File.exist?(File.join(candidate, "scripts/xcode/ccache-clang.sh")) }
+    xcargs_list = [
+      "DEVELOPMENT_TEAM=#{require_env!("APPLE_TEAM_ID")}",
+      "CODE_SIGN_STYLE=Manual"
+    ]
+    # Widget Extension 等未挂载 CocoaPods xcconfig 的 target 没有 PODS_ROOT，
+    # 导致 RN 写入的 $(REACT_NATIVE_PATH)=${PODS_ROOT}/../../../../node_modules/react-native 展开成非法路径。
+    xcargs_list << "REACT_NATIVE_PATH=#{Shellwords.escape(rn_path)}" if rn_path
+
     build_app(
       workspace: File.join(ios_dir, "#{project_name}.xcworkspace"),
       scheme: scheme,
@@ -66,7 +80,7 @@ platform :ios do
       skip_package_dependencies_resolution: true,
       disable_package_automatic_updates: true,
       skip_package_repository_fetches: true,
-      xcargs: "DEVELOPMENT_TEAM=#{require_env!("APPLE_TEAM_ID")} CODE_SIGN_STYLE=Manual"
+      xcargs: xcargs_list.join(" ")
     )
   end
 

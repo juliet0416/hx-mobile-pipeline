@@ -41,4 +41,5 @@ test('iOS 工作流按环境防抖、使用 ccache 与稳定 Pods 缓存，Fastf
   assert.doesNotMatch(ios, /key:\s*ios-derived-data-/);
   assert.doesNotMatch(ios, /default:\s*'Mobile app build'/);
   assert.match(fastfile, /changelog != "Mobile app build"/);
+  assert.match(fastfile, /REACT_NATIVE_PATH=/);
 });
