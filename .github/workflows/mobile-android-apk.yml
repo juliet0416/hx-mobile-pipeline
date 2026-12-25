@@ -1,9 +1,9 @@
 name: Android APK Release
 
 run-name: >-
-  Android APK ${{ github.event.client_payload.ref || inputs.ref }} ·
-  ${{ github.event.client_payload.release_env || inputs.release_env || 'test' }} ·
-  ${{ github.event.client_payload.target || inputs.target || 'global' }}
+  Android · 汇芯 APK ·
+  ${{ ((github.event.client_payload.release_env || inputs.release_env || 'test') == 'production' && '正式服') || '测试服' }} ·
+  ${{ github.event.client_payload.ref || inputs.ref }}
 
 on:
   workflow_dispatch:

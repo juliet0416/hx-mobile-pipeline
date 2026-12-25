@@ -1,9 +1,10 @@
 name: Mobile iOS Release
 
 run-name: >-
-  iOS IPA ${{ github.event.client_payload.ref || inputs.ref }} ·
-  ${{ github.event.client_payload.release_env || inputs.release_env || 'test' }} · production ·
-  ${{ (toJSON(github.event.client_payload.submit) == 'true' || inputs.submit == true) && 'TestFlight' || 'IPA' }}
+  iOS ·
+  ${{ ((github.event.client_payload.submit == true || github.event.client_payload.submit == 'true' || inputs.submit == true) && 'TestFlight') || 'IPA' }} ·
+  ${{ ((github.event.client_payload.release_env || inputs.release_env || 'test') == 'production' && '正式服') || '测试服' }} ·
+  ${{ github.event.client_payload.ref || inputs.ref }}
 
 on:
   workflow_dispatch:
